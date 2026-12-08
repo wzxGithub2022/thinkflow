@@ -1,17 +1,18 @@
-# Synapse
+# Thinkflow
 
-A Git-style conversation forking chat application where you can branch conversations at any point and explore different paths with AI.
+Thinkflow is an AI thinking workspace based on [Synapse](https://github.com/Kylejeong2/synapse). Start with a topic and a root question, then create related questions at any depth and revisit them through the graph.
+
+The P0 workspace supports creating a topic with its root question, adding and editing questions, and navigating between branches. Chat still uses Synapse's existing send-to-branch interaction.
 
 ## Features
 
 - **Conversation Branching**: Fork conversations at any point to explore different AI response paths
 - **Tree Visualization**: Visual tree view of conversation branches using React Flow
-- **Multi-Model Support**: Switch between multiple AI providers (OpenAI, Anthropic, Google, xAI)
+- **Multi-Model Support**: Choose from configured OpenAI and Anthropic models
 - **Real-time Streaming**: See AI responses stream in real-time as they're generated
 - **Context Preservation**: Each branch maintains full context from its parent nodes
-- **Tool Call Support**: View and interact with AI tool calls and results
 - **Markdown Rendering**: Rich markdown support with syntax highlighting and LaTeX math
-- **User Authentication**: Secure authentication via Clerk
+- **User Authentication**: Clerk sign-in and Convex ownership checks
 - **Persistent Storage**: All conversations stored in Convex database
 
 ## Tech Stack
@@ -22,8 +23,6 @@ A Git-style conversation forking chat application where you can branch conversat
 - **AI SDK**: [Vercel AI SDK](https://sdk.vercel.ai/) with support for:
   - OpenAI (GPT-5.1, GPT-4.1, GPT-4o, etc.)
   - Anthropic (Claude Sonnet, Haiku, Opus)
-  - Google (Gemini 3 Pro, Gemini 2.5)
-  - xAI (Grok 4.1)
 - **UI Components**: [Radix UI](https://www.radix-ui.com/) + [shadcn/ui](https://ui.shadcn.com/)
 - **Styling**: [Tailwind CSS](https://tailwindcss.com/)
 - **State Management**: [TanStack Query](https://tanstack.com/query) + [Convex React Query](https://github.com/get-convex/convex-react-query)
@@ -36,15 +35,13 @@ A Git-style conversation forking chat application where you can branch conversat
 
 Before you begin, ensure you have the following installed:
 
-- **Node.js** (v18 or higher)
-- **pnpm** (v8 or higher) - Install with `npm install -g pnpm`
+- **Node.js** 22.12+ on the Node 22 release line used by CI
+- **pnpm** 9
 - **Convex account** - Sign up at [convex.dev](https://www.convex.dev/)
 - **Clerk account** - Sign up at [clerk.com](https://clerk.com/)
 - **AI Provider API Keys**:
   - OpenAI API key (required)
   - Anthropic API key (optional, for Claude models)
-  - Google API key (optional, for Gemini models)
-  - xAI API key (optional, for Grok models)
 
 ## Getting Started
 
@@ -58,7 +55,7 @@ cd synapse
 ### 2. Install Dependencies
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 ```
 
 ### 3. Set Up Environment Variables
@@ -125,6 +122,7 @@ VITE_APP_TITLE=Synapse                # Optional: Custom app title
    - Go to [clerk.com](https://clerk.com/) and sign in
    - Create a new application
    - Choose your authentication method (Email, OAuth, etc.)
+   - Enable the [Convex integration](https://docs.convex.dev/auth/clerk) and configure the `convex` JWT template for this Clerk application.
 
 2. **Get Your Publishable Key**:
    - In the Clerk dashboard, go to "API Keys"
@@ -135,15 +133,17 @@ VITE_APP_TITLE=Synapse                # Optional: Custom app title
    - In Clerk dashboard, go to "Paths"
    - Add your production URL to allowed redirect URLs
 
+4. **Set the Convex issuer**
+   - On the selected Convex development deployment, set `CLERK_JWT_ISSUER_DOMAIN` to the Clerk application's issuer URL. Convex uses it to validate the `convex` token.
+   - Use the same Clerk application for the client publishable key and the Convex issuer. Existing records use Clerk user IDs as owner IDs. Use a dedicated development deployment for sample data, and keep the original Clerk identity mapping when handling existing data.
+
 ### 6. Run the Development Server
 
 ```bash
 pnpm dev
 ```
 
-This command will:
-- Start the Vite dev server on port 3000
-- Start Convex dev mode (watches for changes and hot-reloads)
+This command starts Vite on port 3000. Run `pnpm exec convex dev` separately for the selected development deployment to sync the schema and functions. Check `pnpm typecheck`, `pnpm check`, `pnpm test`, and `pnpm build` before opening a pull request.
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
@@ -151,7 +151,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ### Available Scripts
 
-- `pnpm dev` - Start development server with Convex dev mode
+- `pnpm dev` - Start the Vite development server
 - `pnpm build` - Build for production
 - `pnpm serve` - Preview production build locally
 - `pnpm format` - Format code with Biome
@@ -178,7 +178,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
    ```
 
 3. **Deploy to Vercel** (or your preferred platform):
-   - The project includes a `vercel.json` configuration
+   - `vite.config.ts` configures the Nitro Vercel build preset.
    - Connect your repository to Vercel
    - Set environment variables in Vercel dashboard
    - Deploy
@@ -245,8 +245,6 @@ synapse/
 These are automatically detected by the AI SDK when using corresponding models:
 
 - `ANTHROPIC_API_KEY` - For Anthropic/Claude models
-- `GOOGLE_GENERATIVE_AI_API_KEY` - For Google/Gemini models
-- `XAI_API_KEY` - For xAI/Grok models
 
 ## Troubleshooting
 
@@ -270,8 +268,8 @@ These are automatically detected by the AI SDK when using corresponding models:
 
 ### Build Issues
 
-- Clear `node_modules` and reinstall: `rm -rf node_modules pnpm-lock.yaml && pnpm install`
-- Ensure Node.js version is 18 or higher
+- Reinstall from the committed dependency lockfile with `pnpm install --frozen-lockfile`.
+- Use the Node 22 release line with Node.js 22.12 or newer
 - Check that all environment variables are set before building
 
 ## Contributing

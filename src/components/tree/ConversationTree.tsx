@@ -10,13 +10,13 @@ import {
 import { useCallback, useEffect, useMemo } from "react";
 import "@xyflow/react/dist/style.css";
 import { useTreeLayout } from "@/hooks/useTreeLayout";
-import { log } from "@/lib/logger";
 import { NodeCard } from "./NodeCard";
 
 interface ConversationTreeProps {
 	nodes: Array<{
 		_id: string;
 		parentId?: string;
+		question?: string;
 		userPrompt: string;
 		assistantResponse: string;
 		tokensUsed: number;
@@ -24,6 +24,8 @@ interface ConversationTreeProps {
 		position: { x: number; y: number };
 	}>;
 	conversationId: string;
+	currentNodeId?: string;
+	onOpenNode: (nodeId: string) => void;
 }
 
 const nodeTypes: NodeTypes = {
@@ -33,6 +35,8 @@ const nodeTypes: NodeTypes = {
 export function ConversationTree({
 	nodes: dbNodes,
 	conversationId,
+	currentNodeId,
+	onOpenNode,
 }: ConversationTreeProps) {
 	const { nodes: layoutNodes, edges: layoutEdges } = useTreeLayout(dbNodes);
 
@@ -41,12 +45,13 @@ export function ConversationTree({
 		() =>
 			layoutNodes.map((node) => ({
 				...node,
+				className: node.id === currentNodeId ? "ring-2 ring-primary" : "",
 				data: {
 					...node.data,
 					conversationId,
 				},
 			})),
-		[layoutNodes, conversationId],
+		[layoutNodes, conversationId, currentNodeId],
 	);
 
 	const [nodes, setNodes, onNodesChange] = useNodesState(nodesWithConvId);
@@ -65,9 +70,9 @@ export function ConversationTree({
 
 	const onNodeClick = useCallback(
 		(_event: React.MouseEvent, node: { id: string }) => {
-			log.debug("Node clicked", { nodeId: node.id, conversationId });
+			onOpenNode(node.id);
 		},
-		[conversationId],
+		[onOpenNode],
 	);
 
 	if (dbNodes.length === 0) {
@@ -94,6 +99,9 @@ export function ConversationTree({
 				fitView
 				minZoom={0.1}
 				maxZoom={1.5}
+				nodesConnectable={false}
+				nodesDraggable={false}
+				deleteKeyCode={null}
 				defaultViewport={{ x: 0, y: 0, zoom: 0.8 }}
 			>
 				<Background />

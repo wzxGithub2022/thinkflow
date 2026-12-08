@@ -19,6 +19,7 @@ interface FlowMiniMapProps {
 	nodes: Array<{
 		_id: string;
 		parentId?: string;
+		question?: string;
 		userPrompt: string;
 		assistantResponse: string;
 		tokensUsed: number;
@@ -136,6 +137,7 @@ export function FlowMiniMap({
 					defaultViewport={{ x: 0, y: 0, zoom: 0.5 }}
 					nodesDraggable={false}
 					nodesConnectable={false}
+					deleteKeyCode={null}
 					elementsSelectable={true}
 				>
 					<Background />
@@ -174,6 +176,9 @@ export function FlowMiniMap({
 							fitView
 							minZoom={0.1}
 							maxZoom={1.5}
+							nodesConnectable={false}
+							nodesDraggable={false}
+							deleteKeyCode={null}
 						>
 							<Background />
 							<MiniMap

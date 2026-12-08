@@ -1,14 +1,17 @@
 import { type UIMessage, useChat } from "@ai-sdk/react";
+import { useAuth } from "@clerk/clerk-react";
 import { useNavigate } from "@tanstack/react-router";
 import { TextStreamChatTransport } from "ai";
-import { Home } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { Home, Pencil, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import {
 	useConversation,
+	useCreateChildQuestion,
 	useNodeAncestors,
 	useUpdateDefaultModel,
+	useUpdateQuestion,
 } from "@/hooks/useConversation";
 import { DEFAULT_MODEL, MODELS, type ModelId } from "@/lib/constants/models";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -16,264 +19,260 @@ import { FlowMiniMap } from "./FlowMiniMap";
 import { InputBar } from "./InputBar";
 import { MessageList } from "./MessageList";
 import { ModelSelector } from "./ModelSelector";
+import { QuestionDialog } from "./QuestionDialog";
 import { ResizableLayout } from "./ResizableLayout";
 import { TreeViewButton } from "./TreeViewButton";
 
 interface ChatInterfaceProps {
 	conversationId: Id<"conversations">;
 	fromNodeId?: Id<"nodes">;
-	forkingFromPrompt?: string;
+	question?: string;
 }
 
 export function ChatInterface({
 	conversationId,
 	fromNodeId,
-	forkingFromPrompt,
+	question,
 }: ChatInterfaceProps) {
 	const navigate = useNavigate();
+	const { getToken } = useAuth();
 	const conversation = useConversation(conversationId);
-	const ancestors = useNodeAncestors(fromNodeId ?? null);
+	const ancestors = useNodeAncestors(fromNodeId);
 	const updateDefaultModel = useUpdateDefaultModel();
+	const createChildQuestion = useCreateChildQuestion();
+	const updateQuestion = useUpdateQuestion();
+	const [questionDialog, setQuestionDialog] = useState<"child" | "edit">();
+	const [responseNodeId, setResponseNodeId] = useState<string>();
+	const [saveTimedOut, setSaveTimedOut] = useState(false);
 
-	// Model state - initialize from conversation's defaultModel or fallback to default
 	const [selectedModel, setSelectedModel] = useState<ModelId>(DEFAULT_MODEL);
-
-	// Sync model selection with conversation's defaultModel when it loads
 	useEffect(() => {
-		if (conversation?.defaultModel) {
-			const model = conversation.defaultModel as ModelId;
-			if (model in MODELS) {
-				setSelectedModel(model);
-			}
-		}
+		const model = conversation?.defaultModel as ModelId | undefined;
+		if (model && Object.hasOwn(MODELS, model)) setSelectedModel(model);
 	}, [conversation?.defaultModel]);
 
 	const handleModelChange = (model: ModelId) => {
 		setSelectedModel(model);
-		// Persist to conversation
-		updateDefaultModel({ conversationId, model });
+		void updateDefaultModel({ conversationId, model }).catch(() => {
+			// Keep the selected model available locally if saving the preference fails.
+		});
 	};
 
-	const isThinkingModel = MODELS[selectedModel]?.thinking ?? false;
-
-	const initialMessages: UIMessage[] = useMemo(() => {
-		if (!ancestors || ancestors.length === 0) return [];
-		const msgs: UIMessage[] = [];
-		for (const node of ancestors) {
-			msgs.push({
-				id: `${node._id}-u`,
-				role: "user",
-				parts: [{ type: "text", text: node.userPrompt }],
-			});
-			msgs.push({
-				id: `${node._id}-a`,
-				role: "assistant",
-				parts: [{ type: "text", text: node.assistantResponse }],
-			});
+	const history = useMemo(() => {
+		const messages: UIMessage[] = [];
+		for (const node of ancestors ?? []) {
+			if (node.userPrompt.trim()) {
+				messages.push({
+					id: `${node._id}-u`,
+					role: "user",
+					parts: [{ type: "text", text: node.userPrompt }],
+				});
+			}
+			if (node.assistantResponse.trim()) {
+				messages.push({
+					id: `${node._id}-a`,
+					role: "assistant",
+					parts: [{ type: "text", text: node.assistantResponse }],
+				});
+			}
 		}
-		return msgs;
+		return messages;
 	}, [ancestors]);
-
-	const sessionId = useMemo(() => {
-		const base = fromNodeId
-			? `${conversationId}:${fromNodeId}:${ancestors?.length ?? 0}`
-			: `${conversationId}`;
-		return `${base}:${selectedModel}`;
-	}, [conversationId, fromNodeId, ancestors?.length, selectedModel]);
-
-	// Keep session stable during streaming so we don't reset the chat hook
-	const activeSessionIdRef = useRef(sessionId);
-	const statusRef = useRef<"streaming" | "submitted" | "ready" | "error">(
-		"ready",
-	);
-
-	if (
-		statusRef.current !== "streaming" &&
-		statusRef.current !== "submitted" &&
-		sessionId !== activeSessionIdRef.current
-	) {
-		activeSessionIdRef.current = sessionId;
-	}
 
 	const transport = useMemo(
 		() =>
 			new TextStreamChatTransport({
 				api: "/api/chat",
-				body: {
-					conversationId,
-					nodeId: fromNodeId,
-					model: selectedModel,
+				headers: async () => {
+					const token = await getToken({ template: "convex" });
+					return token
+						? new Headers({ Authorization: `Bearer ${token}` })
+						: new Headers();
 				},
+				fetch: async (input, init) => {
+					const response = await fetch(input, init);
+					if (response.ok) {
+						setResponseNodeId(
+							response.headers.get("X-Thinkflow-Node-Id") ?? undefined,
+						);
+					}
+					return response;
+				},
+				body: { conversationId, nodeId: fromNodeId, model: selectedModel },
 			}),
-		[conversationId, fromNodeId, selectedModel],
+		[conversationId, fromNodeId, getToken, selectedModel],
 	);
 
-	const { messages, sendMessage, status } = useChat({
-		id: activeSessionIdRef.current,
+	const { error, messages, sendMessage, setMessages, status } = useChat({
+		id: `${conversationId}:${fromNodeId ?? "root"}:${selectedModel}`,
 		transport,
 	});
-
-	statusRef.current = status;
 	const isLoading = status === "submitted" || status === "streaming";
+	const savedNode = conversation?.nodes.find(
+		(node) => node._id === responseNodeId && node.assistantResponse.trim(),
+	);
+	const savedNodeId = savedNode?._id;
+	const waitingToSave = Boolean(
+		responseNodeId && !savedNodeId && !isLoading && !error && !saveTimedOut,
+	);
 
-	// Seamless navigation: Navigate to new node as soon as it's created
+	// This component is keyed by source node. A stream completed after leaving it cannot navigate the new view.
 	useEffect(() => {
-		if (!isLoading) return;
-		if (!conversation?.nodes) return;
+		if (isLoading || error || !savedNodeId) return;
+		void navigate({
+			to: "/chat/$id",
+			params: { id: conversationId },
+			search: { fromNode: savedNodeId },
+		});
+	}, [conversationId, error, isLoading, navigate, savedNodeId]);
 
-		// Find a new child node created after the interaction started
-		// We can check if there's a node that is a child of the current fromNodeId (or root if none)
-		// and is very recent.
-		// However, a simpler check is just: is there a child of fromNodeId that we aren't currently on?
+	useEffect(() => {
+		if (!waitingToSave) return;
+		const timer = setTimeout(() => setSaveTimedOut(true), 8000);
+		return () => clearTimeout(timer);
+	}, [waitingToSave]);
 
-		let targetNode: (typeof conversation.nodes)[0] | undefined;
-
-		if (fromNodeId) {
-			const children = conversation.nodes.filter(
-				(node) => node.parentId === fromNodeId,
-			);
-			// Sort by creation time descending
-			children.sort((a, b) => b._creationTime - a._creationTime);
-			targetNode = children[0];
-		} else {
-			const rootNodes = conversation.nodes.filter((node) => !node.parentId);
-			rootNodes.sort((a, b) => b._creationTime - a._creationTime);
-			targetNode = rootNodes[0];
-		}
-
-		// If we found a target node and it's different from where we are
-		// AND it looks like it matches our current interaction (e.g. created very recently)
-		// We navigate to it.
-		if (targetNode && targetNode._id !== fromNodeId) {
-			// We only navigate if this seems to be the node we just created.
-			// Since we are "isLoading", we assume the user just sent a message.
-			// The backend creates the node almost immediately.
-			navigate({
-				to: "/chat/$id",
-				params: { id: conversationId },
-				search: { fromNode: targetNode._id },
-				replace: true,
-			});
-		}
-	}, [conversation?.nodes, fromNodeId, isLoading, conversationId, navigate]);
-
-	const displayMessages = useMemo(() => {
-		if (!initialMessages?.length) return messages;
-
-		// If we have local messages (streaming), we might have also navigated to the new node already.
-		// If we navigated, the new node is in `initialMessages`.
-		// We need to de-duplicate.
-
-		if (messages.length > 0) {
-			// const lastLocalMessage = messages[messages.length - 1];
-			// const lastInitialMessage = initialMessages[initialMessages.length - 1];
-
-			// Simple check: if we have both, and we are streaming, the local `messages` are the "active" ones.
-			// If we navigated, `initialMessages` now includes the User/Assistant pair for the new node.
-			// But `messages` ALSO has them (or at least the user part and streaming assistant part).
-
-			// If we are streaming (messages.length > 0), we generally want to show
-			// the `initialMessages` UP TO the point where the stream starts.
-
-			// If we navigated to the new node, `initialMessages` has 2 more messages than before (User + AI).
-			// We should exclude those 2 from `initialMessages` and let `messages` handle the display
-			// so we get the live stream effect.
-
-			// Heuristic: Check if the last user message in initialMessages matches the first user message in messages
-			const firstLocalUserMsg = messages.find((m) => m.role === "user");
-
-			if (firstLocalUserMsg) {
-				// Find where this message starts in initialMessages
-				const matchIndex = initialMessages.findIndex(
-					(m) =>
-						m.role === "user" &&
-						m.parts[0].type === "text" &&
-						firstLocalUserMsg.parts[0].type === "text" &&
-						m.parts[0].text === firstLocalUserMsg.parts[0].text,
-				);
-
-				if (matchIndex !== -1) {
-					// Return everything before the match, plus the local messages
-					return [...initialMessages.slice(0, matchIndex), ...messages];
-				}
-			}
-		}
-
-		return [...initialMessages, ...messages];
-	}, [initialMessages, messages]);
-
+	const displayMessages = useMemo(
+		() => [...history, ...messages],
+		[history, messages],
+	);
 	const handleSend = (text: string) => {
-		sendMessage({ role: "user", parts: [{ type: "text", text }] });
+		setResponseNodeId(undefined);
+		setSaveTimedOut(false);
+		setMessages([]);
+		void sendMessage({ role: "user", parts: [{ type: "text", text }] });
 	};
 
-	const handleNodeClick = (nodeId: string) => {
-		navigate({
+	function openNode(nodeId: string) {
+		void navigate({
 			to: "/chat/$id",
 			params: { id: conversationId },
 			search: { fromNode: nodeId },
 		});
-	};
+	}
 
-	const leftPanel = conversation?.nodes ? (
+	const busy = isLoading || waitingToSave;
+	const leftPanel = conversation ? (
 		<FlowMiniMap
 			nodes={conversation.nodes}
 			conversationId={conversationId}
 			currentNodeId={fromNodeId}
-			onNodeClick={handleNodeClick}
+			onNodeClick={openNode}
 		/>
 	) : null;
 
 	const rightPanel = (
-		<div className="flex flex-col h-screen">
-			{/* Header with sidebar trigger, fork indicator, and model selector */}
-			<div className="border-b bg-background/80 backdrop-blur-sm shrink-0">
-				<div className="flex items-center justify-between px-4 py-2">
+		<div className="flex h-screen flex-col">
+			<div className="shrink-0 border-b bg-background/80 px-4 py-2 backdrop-blur-sm">
+				<div className="flex items-center justify-between">
 					<div className="flex items-center gap-2">
 						<SidebarTrigger />
-						<button
-							type="button"
-							onClick={() => navigate({ to: "/" })}
-							className="flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-							title="Back to dashboard"
+						<Button
+							aria-label="Back to dashboard"
+							variant="ghost"
+							size="icon"
+							onClick={() => void navigate({ to: "/" })}
 						>
 							<Home className="h-4 w-4" />
-						</button>
-						{forkingFromPrompt && (
-							<Badge variant="secondary" className="text-xs">
-								Forking from: {forkingFromPrompt.slice(0, 50)}
-								{forkingFromPrompt.length > 50 ? "..." : ""}
-							</Badge>
-						)}
+						</Button>
 					</div>
 					<ModelSelector
 						selectedModel={selectedModel}
 						onModelChange={handleModelChange}
+						disabled={busy}
 					/>
 				</div>
+				{fromNodeId && question && (
+					<div className="flex flex-wrap items-center justify-between gap-2 py-2">
+						<h1 className="min-w-0 flex-1 wrap-anywhere text-sm font-semibold">
+							{question}
+						</h1>
+						<div className="flex flex-wrap items-center gap-1">
+							<Button
+								variant="ghost"
+								size="icon"
+								aria-label="Edit question"
+								onClick={() => setQuestionDialog("edit")}
+							>
+								<Pencil className="h-4 w-4" />
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => setQuestionDialog("child")}
+							>
+								<Plus className="h-4 w-4" /> Subquestion
+							</Button>
+						</div>
+					</div>
+				)}
 			</div>
 
-			{/* Messages */}
 			<MessageList
 				messages={displayMessages}
 				isLoading={isLoading}
-				isThinkingModel={isThinkingModel}
+				isThinkingModel={MODELS[selectedModel]?.thinking ?? false}
 			/>
 
-			{/* Input - sticky at bottom */}
-			<div className="border-t border-border/30 bg-background p-4 shrink-0">
-				<div className="max-w-3xl mx-auto">
+			<div className="shrink-0 border-t border-border/30 bg-background p-4">
+				<div className="mx-auto max-w-3xl space-y-2">
+					{error && (
+						<p role="alert" className="text-sm text-destructive">
+							The response could not be completed. Please try again.
+						</p>
+					)}
+					{waitingToSave && (
+						<output className="block text-sm text-muted-foreground">
+							Saving response…
+						</output>
+					)}
+					{saveTimedOut && !savedNodeId && (
+						<p role="alert" className="text-sm text-destructive">
+							The response has not been confirmed as saved. Check the branch
+							before sending again.
+						</p>
+					)}
 					<InputBar
 						onSend={handleSend}
-						isLoading={isLoading}
-						placeholder="Message Synapse"
+						isLoading={busy}
+						placeholder={
+							fromNodeId ? "Explore a new branch with AI" : "Enter a question"
+						}
 					/>
 				</div>
 			</div>
 
-			{/* Tree View Button - now only shows on mobile */}
 			<div className="md:hidden">
-				<TreeViewButton conversationId={conversationId} />
+				<TreeViewButton conversationId={conversationId} nodeId={fromNodeId} />
 			</div>
+			{questionDialog && fromNodeId && (
+				<QuestionDialog
+					title={
+						questionDialog === "edit" ? "Edit question" : "New subquestion"
+					}
+					description={
+						questionDialog === "edit"
+							? "Update the question shown on this node."
+							: "Create a branch under the current question."
+					}
+					initialQuestion={questionDialog === "edit" ? question : undefined}
+					submitLabel={
+						questionDialog === "edit" ? "Save question" : "Create subquestion"
+					}
+					onClose={() => setQuestionDialog(undefined)}
+					onSubmit={async (text) => {
+						if (questionDialog === "edit") {
+							await updateQuestion({ nodeId: fromNodeId, question: text });
+						} else {
+							const nodeId = await createChildQuestion({
+								parentId: fromNodeId,
+								question: text,
+							});
+							openNode(nodeId);
+						}
+					}}
+				/>
+			)}
 		</div>
 	);
 

@@ -2,29 +2,39 @@
  * Convex hooks for conversation and node management.
  * Provides reactive queries and mutations for the chat tree data model.
  */
-import { useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 
 /** Fetches all conversations for a user, sorted by last accessed. Skips query if userId is null/undefined. */
 export function useConversations(userId: string | null | undefined) {
+	const { isAuthenticated } = useConvexAuth();
 	return useQuery(
 		api.conversations.getUserConversations,
-		userId ? { userId } : "skip",
+		isAuthenticated && userId ? { userId } : "skip",
 	);
 }
 
 /** Fetches a single conversation by ID. Skips query if conversationId is null. */
 export function useConversation(conversationId: Id<"conversations"> | null) {
+	const { isAuthenticated } = useConvexAuth();
 	return useQuery(
 		api.conversations.getConversation,
-		conversationId ? { conversationId } : "skip",
+		isAuthenticated && conversationId ? { conversationId } : "skip",
 	);
 }
 
-/** Returns mutation to create a new conversation with initial system node. */
-export function useCreateConversation() {
-	return useMutation(api.conversations.create);
+/** Create the topic and the first question together. */
+export function useCreateTopic() {
+	return useMutation(api.conversations.createTopic);
+}
+
+export function useCreateChildQuestion() {
+	return useMutation(api.nodes.createChildQuestion);
+}
+
+export function useUpdateQuestion() {
+	return useMutation(api.nodes.updateQuestion);
 }
 
 /** Returns mutation to update a conversation's lastAccessedAt timestamp. */
@@ -64,12 +74,20 @@ export function useCreateNode() {
 
 /** Fetches all ancestor nodes from a given node up to the root. Used to build conversation context. */
 export function useNodeAncestors(nodeId: Id<"nodes"> | null | undefined) {
-	return useQuery(api.nodes.getAncestors, nodeId ? { nodeId } : "skip");
+	const { isAuthenticated } = useConvexAuth();
+	return useQuery(
+		api.nodes.getAncestors,
+		isAuthenticated && nodeId ? { nodeId } : "skip",
+	);
 }
 
 /** Fetches the context chain (messages) for a node. Returns messages in chronological order. */
 export function useContextChain(nodeId: Id<"nodes"> | null) {
-	return useQuery(api.nodes.getContextChain, nodeId ? { nodeId } : "skip");
+	const { isAuthenticated } = useConvexAuth();
+	return useQuery(
+		api.nodes.getContextChain,
+		isAuthenticated && nodeId ? { nodeId } : "skip",
+	);
 }
 
 /** Returns mutation to update a node's x/y position in the tree visualization. */

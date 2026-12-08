@@ -1,5 +1,6 @@
 import { useUser } from "@clerk/clerk-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useConvexAuth } from "convex/react";
 import { ArrowLeft, MessageSquare } from "lucide-react";
 import { useEffect } from "react";
 import { AppSidebar } from "@/components/navigation/AppSidebar";
@@ -21,21 +22,30 @@ import type { Id } from "../../convex/_generated/dataModel";
 
 export const Route = createFileRoute("/tree/$id")({
 	component: TreePage,
+	validateSearch: (search: Record<string, unknown>) => ({
+		fromNode: typeof search.fromNode === "string" ? search.fromNode : undefined,
+	}),
 });
 
 function TreePage() {
 	const { id } = Route.useParams();
-	const { isSignedIn } = useUser();
+	const { fromNode } = Route.useSearch();
+	const { isLoaded, isSignedIn } = useUser();
+	const { isAuthenticated, isLoading: isConvexLoading } = useConvexAuth();
 	const navigate = useNavigate();
 	const conversation = useConversation(id as Id<"conversations">);
 
 	useEffect(() => {
-		if (!isSignedIn) {
-			navigate({ to: "/" });
+		if (isLoaded && !isSignedIn) {
+			void navigate({ to: "/" });
 		}
-	}, [isSignedIn, navigate]);
+	}, [isLoaded, isSignedIn, navigate]);
 
-	if (!conversation) {
+	if (
+		!isLoaded ||
+		isConvexLoading ||
+		(isAuthenticated && conversation === undefined)
+	) {
 		return (
 			<div className="flex items-center justify-center h-screen">
 				<div className="text-muted-foreground">
@@ -44,6 +54,28 @@ function TreePage() {
 			</div>
 		);
 	}
+
+	if (!isAuthenticated || !conversation) {
+		return (
+			<div className="flex h-screen flex-col items-center justify-center gap-4 text-muted-foreground">
+				<p>This topic is unavailable.</p>
+				<Button variant="outline" onClick={() => void navigate({ to: "/" })}>
+					Back to dashboard
+				</Button>
+			</div>
+		);
+	}
+
+	const validNodeId = conversation.nodes.find(
+		(node) => node._id === fromNode,
+	)?._id;
+	const openChat = (nodeId?: string) => {
+		void navigate({
+			to: "/chat/$id",
+			params: { id },
+			search: { fromNode: nodeId },
+		});
+	};
 
 	return (
 		<SidebarProvider defaultOpen={false}>
@@ -81,13 +113,7 @@ function TreePage() {
 									<TooltipTrigger asChild>
 										<Button
 											variant="outline"
-											onClick={() =>
-												navigate({
-													to: "/chat/$id",
-													params: { id },
-													search: { fromNode: id },
-												})
-											}
+											onClick={() => openChat(validNodeId)}
 										>
 											<MessageSquare className="h-4 w-4 mr-2" />
 											Chat View
@@ -104,6 +130,8 @@ function TreePage() {
 						<ConversationTree
 							nodes={conversation.nodes || []}
 							conversationId={id}
+							currentNodeId={validNodeId}
+							onOpenNode={openChat}
 						/>
 					</div>
 				</div>

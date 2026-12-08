@@ -5,6 +5,8 @@ import { xai } from "@ai-sdk/xai";
 import { createFileRoute } from "@tanstack/react-router";
 import { type LanguageModel, streamText } from "ai";
 import { ConvexHttpClient } from "convex/browser";
+import { ConvexError } from "convex/values";
+import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { SYSTEM_PROMPT } from "../lib/constants";
@@ -29,7 +31,21 @@ const CONVEX_URL = import.meta.env.VITE_CONVEX_URL || "";
 if (!CONVEX_URL) {
 	throw new Error("VITE_CONVEX_URL environment variable is not set");
 }
-const convexClient = new ConvexHttpClient(CONVEX_URL);
+const chatInput = z.object({
+	conversationId: z.string().min(1).max(128),
+	nodeId: z.string().min(1).max(128).optional(),
+	model: z.string().max(128).optional(),
+	messages: z.array(z.unknown()).min(1),
+});
+
+const latestMessage = z.object({
+	role: z.literal("user"),
+	parts: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+});
+
+function chatError(status: number, error: string, requestId: string) {
+	return Response.json({ error, request_id: requestId }, { status });
+}
 
 /**
  * Get the appropriate model instance based on provider and model ID
@@ -77,17 +93,30 @@ export const Route = createFileRoute("/api/chat")({
 				};
 
 				try {
-					const body = await request.json();
+					const token = request.headers
+						.get("authorization")
+						?.match(/^Bearer (\S+)$/i)?.[1];
+					if (!token) return chatError(401, "Sign in to continue.", requestId);
+					// Convex validates the Clerk token. Each request carries its own identity.
+					const convexClient = new ConvexHttpClient(CONVEX_URL);
+					convexClient.setAuth(token);
+					const body = chatInput.safeParse(
+						await request.json().catch(() => null),
+					);
+					if (!body.success)
+						return chatError(400, "Invalid chat request.", requestId);
 					const {
 						messages: incomingMessages,
-						nodeId,
-						conversationId,
+						nodeId: inputNodeId,
+						conversationId: inputConversationId,
 						model: requestedModel,
-					} = body;
+					} = body.data;
+					const nodeId = inputNodeId as Id<"nodes"> | undefined;
+					const conversationId = inputConversationId as Id<"conversations">;
 
 					// Validate and use the requested model, or fall back to default
 					const modelId: ModelId =
-						requestedModel && requestedModel in MODELS
+						requestedModel && Object.hasOwn(MODELS, requestedModel)
 							? (requestedModel as ModelId)
 							: DEFAULT_MODEL;
 
@@ -100,26 +129,30 @@ export const Route = createFileRoute("/api/chat")({
 					logContext.parent_node_id = nodeId;
 
 					// Extract the latest user message
-					const lastMessage = incomingMessages[incomingMessages.length - 1];
-					const prompt = lastMessage.parts
-						.map((p: { text?: string }) => p.text || "")
-						.join("");
+					const lastMessage = latestMessage.safeParse(incomingMessages.at(-1));
+					if (!lastMessage.success)
+						return chatError(400, "A user message is required.", requestId);
+					const prompt = lastMessage.data.parts
+						.filter((part) => part.type === "text")
+						.map((part) => part.text ?? "")
+						.join("")
+						.trim();
+					if (!prompt || prompt.length > 16000) {
+						return chatError(
+							400,
+							"Enter a message of up to 16,000 characters.",
+							requestId,
+						);
+					}
 
 					logContext.prompt_length = prompt.length;
 
 					// 1. Fetch context from Convex if nodeId exists
 					timer.mark("convex_query_start");
-					let ancestors: Array<{
-						userPrompt: string;
-						assistantResponse: string;
-						tokensUsed: number;
-					}> = [];
-
-					if (nodeId) {
-						ancestors = await convexClient.query(api.nodes.getAncestors, {
-							nodeId: nodeId as Id<"nodes">,
-						});
-					}
+					const ancestors = await convexClient.query(api.nodes.getChatContext, {
+						conversationId,
+						parentId: nodeId,
+					});
 					timer.mark("convex_query_end");
 
 					logContext.ancestor_count = ancestors.length;
@@ -136,11 +169,22 @@ export const Route = createFileRoute("/api/chat")({
 
 					// Add ancestor context
 					for (const ancestor of ancestors) {
-						messages.push({ role: "user", content: ancestor.userPrompt });
-						messages.push({
-							role: "assistant",
-							content: ancestor.assistantResponse,
-						});
+						if (ancestor.userPrompt)
+							messages.push({ role: "user", content: ancestor.userPrompt });
+						if (ancestor.assistantResponse)
+							messages.push({
+								role: "assistant",
+								content: ancestor.assistantResponse,
+							});
+						if (
+							ancestor.question &&
+							ancestor.question !== ancestor.userPrompt
+						) {
+							messages.push({
+								role: "user",
+								content: `Updated question: ${ancestor.question}`,
+							});
+						}
 					}
 
 					// Add new prompt
@@ -157,16 +201,24 @@ export const Route = createFileRoute("/api/chat")({
 					logContext.is_fork = Boolean(nodeId);
 					logContext.is_root = !nodeId;
 
-					// 4. Stream from the model (throttled updates to Convex for near-realtime UI)
-					let newNodeId: Id<"nodes">;
+					// Bind this request to a specific saved node before starting generation.
+					const newNodeId = await convexClient.mutation(api.nodes.create, {
+						conversationId,
+						parentId: nodeId,
+						userPrompt: prompt,
+						assistantResponse: "",
+						model: modelId,
+						tokensUsed: 0,
+						depth,
+						position,
+					});
 
 					// Get the model instance based on provider
 					const modelInstance = getModelInstance(modelId);
 
 					timer.mark("model_request_start");
 
-					// Start model streaming and node creation in parallel
-					const modelPromise = streamText({
+					const result = streamText({
 						model: modelInstance,
 						system: SYSTEM_PROMPT,
 						messages,
@@ -200,7 +252,7 @@ export const Route = createFileRoute("/api/chat")({
 								timer.mark("convex_mutation_start");
 								// Final patch with complete text, token usage, and tool data
 								await convexClient.mutation(api.nodes.updateContent, {
-									nodeId: newNodeId as Id<"nodes">,
+									nodeId: newNodeId,
 									assistantResponse: text,
 									tokensUsed: tokenData.total,
 									model: modelId,
@@ -212,7 +264,7 @@ export const Route = createFileRoute("/api/chat")({
 								await convexClient.mutation(
 									api.conversations.updateLastAccessed,
 									{
-										conversationId: conversationId as Id<"conversations">,
+										conversationId,
 									},
 								);
 								timer.mark("convex_mutation_end");
@@ -238,83 +290,36 @@ export const Route = createFileRoute("/api/chat")({
 									error instanceof Error ? error.stack : undefined;
 
 								logger.logChatRequest(logContext as ChatRequestLog);
+								throw new Error("Could not save the generated answer.");
 							}
 						},
 					});
 
-					// Create node and set root in parallel with model streaming
-					const nodePromise = convexClient
-						.mutation(api.nodes.create, {
-							conversationId: conversationId as Id<"conversations">,
-							parentId: nodeId ? (nodeId as Id<"nodes">) : undefined,
-							userPrompt: prompt,
-							assistantResponse: "",
-							model: modelId,
-							tokensUsed: 0,
-							depth,
-							position,
-						})
-						.then(async (id) => {
-							// Set root if this is the first node
-							if (!nodeId) {
-								await convexClient.mutation(api.conversations.updateRootNode, {
-									conversationId: conversationId as Id<"conversations">,
-									rootNodeId: id,
-								});
-							}
-							return id;
-						});
-
-					// Wait for both model and node creation
-					const [result, _newNodeId] = await Promise.all([
-						modelPromise,
-						nodePromise,
-					]);
-					newNodeId = _newNodeId;
-
-					timer.mark("model_ttfb");
-					logContext.model_ttfb_ms = timer.duration(
-						"model_request_start",
-						"model_ttfb",
-					);
-
-					// Tap into the text stream to patch partial content to Convex
-					const [tapStream, clientStream] = result.textStream.tee();
-					(async () => {
-						const reader = tapStream.getReader();
-						let streamedText = "";
-						let lastPatched = 0;
-						const THROTTLE_MS = 200;
-						try {
-							while (true) {
-								const { value, done } = await reader.read();
-								if (done) break;
-								if (value) {
-									streamedText += value;
-									const now = Date.now();
-									if (now - lastPatched >= THROTTLE_MS) {
-										lastPatched = now;
-										await convexClient.mutation(api.nodes.updateContent, {
-											nodeId: newNodeId as Id<"nodes">,
-											assistantResponse: streamedText,
-											tokensUsed: 0,
-											model: modelId,
-										});
-									}
-								}
-							}
-						} catch (_e) {
-							// Stream read errors are logged in onFinish
-						} finally {
-							reader.releaseLock();
-						}
-					})();
-
-					// Return the client stream as a text/plain streaming response
-					return new Response(clientStream, {
-						headers: { "Content-Type": "text/plain; charset=utf-8" },
+					return result.toTextStreamResponse({
+						headers: { "X-Thinkflow-Node-Id": newNodeId },
 					});
 				} catch (error) {
+					if (
+						error instanceof ConvexError &&
+						typeof error.data === "object" &&
+						error.data !== null &&
+						"code" in error.data
+					) {
+						if (error.data.code === "UNAUTHENTICATED")
+							return chatError(401, "Sign in to continue.", requestId);
+						if (error.data.code === "NOT_FOUND")
+							return chatError(
+								404,
+								"Topic or question unavailable.",
+								requestId,
+							);
+						if (error.data.code === "VALIDATION")
+							return chatError(
+								400,
+								"Select a valid question to continue.",
+								requestId,
+							);
+					}
 					logContext.status = "error";
 					logContext.duration_ms = timer.elapsed();
 					logContext.error_type =
@@ -327,17 +332,7 @@ export const Route = createFileRoute("/api/chat")({
 					// Log the error with full context
 					logger.logChatRequest(logContext as ChatRequestLog);
 
-					return new Response(
-						JSON.stringify({
-							error: "Failed to process chat request",
-							details: error instanceof Error ? error.message : String(error),
-							request_id: requestId,
-						}),
-						{
-							status: 500,
-							headers: { "Content-Type": "application/json" },
-						},
-					);
+					return chatError(500, "Could not complete this message.", requestId);
 				}
 			},
 		},

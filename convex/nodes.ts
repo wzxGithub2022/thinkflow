@@ -1,6 +1,15 @@
 import { v } from 'convex/values'
-import { mutation, query } from './_generated/server'
+import { mutation, query, type QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
+import {
+  insertQuestion,
+  invalid,
+  notFound,
+  requireOwnedConversation,
+  requireOwnedNode,
+  requireText,
+  requireUserId,
+} from './access'
 import { ConvexTimer, generateOperationId, logConvexOperation } from './logger'
 
 // Create a new node
@@ -12,7 +21,7 @@ export const create = mutation({
     assistantResponse: v.string(),
     model: v.string(),
     tokensUsed: v.number(),
-    depth: v.number(),
+    depth: v.optional(v.number()), // Accepted for compatibility with older clients.
     position: v.object({
       x: v.number(),
       y: v.number(),
@@ -24,8 +33,19 @@ export const create = mutation({
     const timer = new ConvexTimer()
     
     try {
-      const { requestId, ...nodeData } = args
-      const nodeId = await ctx.db.insert('nodes', nodeData)
+      const { conversationId, parentId, requestId } = args
+      const parent = await getChatParent(ctx, conversationId, parentId)
+      const nodeId = await ctx.db.insert('nodes', {
+        conversationId,
+        parentId,
+        userPrompt: args.userPrompt,
+        assistantResponse: args.assistantResponse,
+        model: args.model,
+        tokensUsed: args.tokensUsed,
+        depth: parent ? parent.depth + 1 : 0,
+        position: args.position,
+      })
+      if (!parent) await ctx.db.patch(conversationId, { rootNodeId: nodeId })
       
       logConvexOperation({
         operation_id: operationId,
@@ -62,22 +82,66 @@ export const create = mutation({
   },
 })
 
-// Internal helper to get ancestors
-async function getAncestorsInternal(ctx: any, nodeId?: Id<'nodes'>) {
-  if (!nodeId) return []
+export const createChildQuestion = mutation({
+  args: { parentId: v.id('nodes'), question: v.string() },
+  handler: async (ctx, args) => {
+    const { node: parent, conversation } = await requireOwnedNode(ctx, args.parentId)
+    const question = requireText(args.question, 'Question', 1000)
+    const nodeId = await insertQuestion(ctx, conversation._id, question, parent.depth + 1, parent._id)
+    await ctx.db.patch(conversation._id, { lastAccessedAt: Date.now(), lastVisitedNodeId: nodeId })
+    return nodeId
+  },
+})
 
+export const updateQuestion = mutation({
+  args: { nodeId: v.id('nodes'), question: v.string() },
+  handler: async (ctx, args) => {
+    const { node } = await requireOwnedNode(ctx, args.nodeId)
+    const question = requireText(args.question, 'Question', 1000)
+    await ctx.db.patch(node._id, { question })
+  },
+})
+
+type ReadContext = Pick<QueryCtx, 'auth' | 'db'>
+
+async function getChatParent(ctx: ReadContext, conversationId: Id<'conversations'>, parentId?: Id<'nodes'>) {
+  if (parentId) return (await requireOwnedNode(ctx, parentId, conversationId)).node
+  const conversation = await requireOwnedConversation(ctx, conversationId)
+  if (conversation.rootNodeId) throw invalid('Select an existing question before continuing this topic.')
+  const existingNode = await ctx.db
+    .query('nodes')
+    .withIndex('conversationId', (q) => q.eq('conversationId', conversationId))
+    .first()
+  if (existingNode) throw invalid('Select an existing question before continuing this topic.')
+  return null
+}
+
+async function getAncestorsInternal(ctx: ReadContext, firstNode: Doc<'nodes'>) {
   const ancestors: Doc<'nodes'>[] = []
+  const seen = new Set<Id<'nodes'>>()
 
-  let currentNodeId: Id<'nodes'> | undefined = nodeId
-  while (currentNodeId) {
-    const node: Doc<'nodes'> | null = await ctx.db.get(currentNodeId)
-    if (!node) break
-    ancestors.unshift(node)
-    currentNodeId = node.parentId
+  let node = firstNode
+  for (;;) {
+    if (node.conversationId !== firstNode.conversationId || seen.has(node._id)) throw notFound()
+    seen.add(node._id)
+    ancestors.push(node)
+    if (!node.parentId) break
+    const parent = await ctx.db.get(node.parentId)
+    if (!parent) throw notFound()
+    node = parent
   }
 
-  return ancestors
+  return ancestors.reverse()
 }
+
+// Load the context for the authenticated chat target before starting generation.
+export const getChatContext = query({
+  args: { conversationId: v.id('conversations'), parentId: v.optional(v.id('nodes')) },
+  handler: async (ctx, args) => {
+    const parent = await getChatParent(ctx, args.conversationId, args.parentId)
+    return parent ? getAncestorsInternal(ctx, parent) : []
+  },
+})
 
 // Get all ancestor nodes (for building context)
 export const getAncestors = query({
@@ -90,7 +154,12 @@ export const getAncestors = query({
     const timer = new ConvexTimer()
     
     try {
-      const result = await getAncestorsInternal(ctx, args.nodeId)
+      if (!args.nodeId) {
+        await requireUserId(ctx)
+        return []
+      }
+      const { node } = await requireOwnedNode(ctx, args.nodeId)
+      const result = await getAncestorsInternal(ctx, node)
       
       logConvexOperation({
         operation_id: operationId,
@@ -138,9 +207,11 @@ export const getChildren = query({
     const timer = new ConvexTimer()
     
     try {
+      const { node: parent } = await requireOwnedNode(ctx, args.parentId)
       const children = await ctx.db
         .query('nodes')
         .withIndex('parentId', (q) => q.eq('parentId', args.parentId))
+        .filter((q) => q.eq(q.field('conversationId'), parent.conversationId))
         .collect()
       
       logConvexOperation({
@@ -189,7 +260,7 @@ export const getNode = query({
     const timer = new ConvexTimer()
     
     try {
-      const node = await ctx.db.get(args.nodeId)
+      const { node } = await requireOwnedNode(ctx, args.nodeId)
       
       logConvexOperation({
         operation_id: operationId,
@@ -241,6 +312,7 @@ export const updatePosition = mutation({
     
     try {
       const { nodeId, position } = args
+      await requireOwnedNode(ctx, nodeId)
       await ctx.db.patch(nodeId, { position })
       
       logConvexOperation({
@@ -292,12 +364,13 @@ export const updateContent = mutation({
     
     try {
       const { nodeId, assistantResponse, tokensUsed, model, toolCalls, toolResults } = args
+      await requireOwnedNode(ctx, nodeId)
       await ctx.db.patch(nodeId, {
         assistantResponse,
         tokensUsed,
-        model: model ?? undefined,
-        toolCalls: toolCalls ?? undefined,
-        toolResults: toolResults ?? undefined,
+        ...(model !== undefined ? { model } : {}),
+        ...(toolCalls !== undefined ? { toolCalls } : {}),
+        ...(toolResults !== undefined ? { toolResults } : {}),
       })
       
       logConvexOperation({
@@ -343,7 +416,8 @@ export const getContextChain = query({
     const timer = new ConvexTimer()
     
     try {
-      const ancestors = await getAncestorsInternal(ctx, args.nodeId)
+      const { node } = await requireOwnedNode(ctx, args.nodeId)
+      const ancestors = await getAncestorsInternal(ctx, node)
 
       let cumulativeTokens = 0
       const chain = ancestors.map((node) => {

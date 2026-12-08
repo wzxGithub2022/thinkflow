@@ -1,6 +1,7 @@
 import { useUser } from "@clerk/clerk-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { Doc } from "convex/_generated/dataModel";
+import { useConvexAuth } from "convex/react";
 import { Home, MessageSquare, Plus } from "lucide-react";
 import { useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -20,43 +21,16 @@ import {
 	SidebarMenuItem,
 	SidebarSeparator,
 } from "@/components/ui/sidebar";
-import {
-	useConversations,
-	useCreateConversation,
-} from "@/hooks/useConversation";
+import { useConversations } from "@/hooks/useConversation";
 import { HeaderUser } from "@/integrations/clerk/header-user";
-import { log } from "@/lib/logger";
+import { CreateTopicDialog } from "./CreateTopicDialog";
 
 export function AppSidebar() {
 	const { user } = useUser();
+	const { isAuthenticated } = useConvexAuth();
 	const navigate = useNavigate();
 	const conversations = useConversations(user?.id);
-	const createConversation = useCreateConversation();
-	const [isCreating, setIsCreating] = useState(false);
-
-	const handleNewConversation = async () => {
-		if (!user?.id) return;
-		setIsCreating(true);
-		try {
-			const conversationId = await createConversation({
-				userId: user.id,
-				title: "New Conversation",
-			});
-			navigate({
-				to: "/chat/$id",
-				params: { id: conversationId },
-				search: { fromNode: undefined },
-			});
-		} catch (error) {
-			log.error(
-				"Failed to create conversation",
-				error instanceof Error ? error : undefined,
-				{ component: "AppSidebar" },
-			);
-		} finally {
-			setIsCreating(false);
-		}
-	};
+	const [showCreateTopic, setShowCreateTopic] = useState(false);
 
 	return (
 		<Sidebar>
@@ -97,8 +71,9 @@ export function AppSidebar() {
 							variant="ghost"
 							size="icon"
 							className="h-6 w-6"
-							onClick={handleNewConversation}
-							disabled={isCreating}
+							aria-label="New topic"
+							onClick={() => setShowCreateTopic(true)}
+							disabled={!isAuthenticated}
 						>
 							<Plus className="h-4 w-4" />
 						</Button>
@@ -159,6 +134,9 @@ export function AppSidebar() {
 					<ThemeToggle />
 				</div>
 			</SidebarFooter>
+			{showCreateTopic && (
+				<CreateTopicDialog onClose={() => setShowCreateTopic(false)} />
+			)}
 		</Sidebar>
 	);
 }

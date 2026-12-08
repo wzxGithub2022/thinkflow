@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "convex/react";
+import { useConvexAuth, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { Badge } from "../components/ui/badge";
@@ -21,9 +21,13 @@ export const Route = createFileRoute("/logs/$id")({
 
 function LogViewer() {
 	const { id } = Route.useParams();
-	const conversation = useQuery(api.conversations.getConversation, {
-		conversationId: id as Id<"conversations">,
-	});
+	const { isLoading, isAuthenticated } = useConvexAuth();
+	const conversation = useQuery(
+		api.conversations.getConversation,
+		import.meta.env.DEV && isAuthenticated
+			? { conversationId: id as Id<"conversations"> }
+			: "skip",
+	);
 
 	// Only show in development
 	if (!import.meta.env.DEV) {
@@ -40,6 +44,14 @@ function LogViewer() {
 					</CardContent>
 				</Card>
 			</div>
+		);
+	}
+
+	if (!isLoading && (!isAuthenticated || conversation === null)) {
+		return (
+			<p className="p-6 text-muted-foreground">
+				Sign in to view logs for a topic you own.
+			</p>
 		);
 	}
 

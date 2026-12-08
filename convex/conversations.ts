@@ -1,11 +1,20 @@
 import { v } from 'convex/values'
 import { mutation, query } from './_generated/server'
+import {
+  getOwnedConversation,
+  insertQuestion,
+  invalid,
+  requireOwnedConversation,
+  requireOwnedNode,
+  requireText,
+  requireUserId,
+} from './access'
 import { ConvexTimer, generateOperationId, logConvexOperation } from './logger'
 
 // Create a new conversation
 export const create = mutation({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     title: v.string(),
     requestId: v.optional(v.string()),
   },
@@ -14,8 +23,9 @@ export const create = mutation({
     const timer = new ConvexTimer()
     
     try {
+      const userId = await requireUserId(ctx, args.userId)
       const conversationId = await ctx.db.insert('conversations', {
-        userId: args.userId,
+        userId,
         title: args.title,
         lastAccessedAt: Date.now(),
       })
@@ -27,7 +37,7 @@ export const create = mutation({
         operation_name: 'conversations.create',
         timestamp: Date.now(),
         duration_ms: timer.elapsed(),
-        user_id: args.userId,
+        user_id: userId,
         conversation_id: conversationId,
         status: 'success',
         service_name: 'synapse-convex',
@@ -43,7 +53,6 @@ export const create = mutation({
         operation_name: 'conversations.create',
         timestamp: Date.now(),
         duration_ms: timer.elapsed(),
-        user_id: args.userId,
         status: 'error',
         error_type: error instanceof Error ? error.name : 'Unknown',
         error_message: error instanceof Error ? error.message : String(error),
@@ -52,6 +61,23 @@ export const create = mutation({
       })
       throw error
     }
+  },
+})
+
+export const createTopic = mutation({
+  args: { title: v.string(), question: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx)
+    const title = requireText(args.title, 'Title', 120)
+    const question = requireText(args.question, 'Question', 1000)
+    const conversationId = await ctx.db.insert('conversations', {
+      userId,
+      title,
+      lastAccessedAt: Date.now(),
+    })
+    const nodeId = await insertQuestion(ctx, conversationId, question, 0)
+    await ctx.db.patch(conversationId, { rootNodeId: nodeId, lastVisitedNodeId: nodeId })
+    return { conversationId, nodeId }
   },
 })
 
@@ -68,6 +94,10 @@ export const updateRootNode = mutation({
     
     try {
       const { conversationId, rootNodeId } = args
+      const { node, conversation } = await requireOwnedNode(ctx, rootNodeId, conversationId)
+      if (node.parentId !== undefined || (conversation.rootNodeId && conversation.rootNodeId !== rootNodeId)) {
+        throw invalid('A topic has one root question.')
+      }
       await ctx.db.patch(conversationId, { rootNodeId })
       
       logConvexOperation({
@@ -106,6 +136,7 @@ export const updateRootNode = mutation({
 export const updateLastAccessed = mutation({
   args: {
     conversationId: v.id('conversations'),
+    nodeId: v.optional(v.id('nodes')),
     requestId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -113,9 +144,12 @@ export const updateLastAccessed = mutation({
     const timer = new ConvexTimer()
     
     try {
-      const { conversationId } = args
+      const { conversationId, nodeId } = args
+      if (nodeId) await requireOwnedNode(ctx, nodeId, conversationId)
+      else await requireOwnedConversation(ctx, conversationId)
       await ctx.db.patch(conversationId, {
         lastAccessedAt: Date.now(),
+        ...(nodeId ? { lastVisitedNodeId: nodeId } : {}),
       })
       
       logConvexOperation({
@@ -153,7 +187,7 @@ export const updateLastAccessed = mutation({
 // Get all conversations for a user
 export const getUserConversations = query({
   args: {
-    userId: v.string(),
+    userId: v.optional(v.string()),
     requestId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -161,7 +195,7 @@ export const getUserConversations = query({
     const timer = new ConvexTimer()
     
     try {
-      const { userId } = args
+      const userId = await requireUserId(ctx, args.userId)
       const conversations = await ctx.db
         .query('conversations')
         .withIndex('userId', (q) => q.eq('userId', userId))
@@ -211,7 +245,6 @@ export const getUserConversations = query({
         operation_name: 'conversations.getUserConversations',
         timestamp: Date.now(),
         duration_ms: timer.elapsed(),
-        user_id: args.userId,
         status: 'error',
         error_type: error instanceof Error ? error.name : 'Unknown',
         error_message: error instanceof Error ? error.message : String(error),
@@ -235,7 +268,7 @@ export const getConversation = query({
     
     try {
       const { conversationId } = args
-      const conversation = await ctx.db.get(conversationId)
+      const conversation = await getOwnedConversation(ctx, conversationId)
       if (!conversation) return null
 
       const nodes = await ctx.db
@@ -297,6 +330,7 @@ export const deleteConversation = mutation({
     
     try {
       const { conversationId } = args
+      await requireOwnedConversation(ctx, conversationId)
       // Delete all nodes first
       const nodes = await ctx.db
         .query('nodes')
@@ -345,7 +379,6 @@ export const deleteConversation = mutation({
   },
 })
 
-// Update the default model for a conversation
 // Toggle pin status on a conversation
 export const togglePin = mutation({
   args: {
@@ -358,8 +391,7 @@ export const togglePin = mutation({
 
     try {
       const { conversationId } = args
-      const conversation = await ctx.db.get(conversationId)
-      if (!conversation) throw new Error('Conversation not found')
+      const conversation = await requireOwnedConversation(ctx, conversationId)
 
       await ctx.db.patch(conversationId, { isPinned: !conversation.isPinned })
 
@@ -408,6 +440,7 @@ export const updateTags = mutation({
 
     try {
       const { conversationId, tags } = args
+      await requireOwnedConversation(ctx, conversationId)
       await ctx.db.patch(conversationId, { tags })
 
       logConvexOperation({
@@ -454,6 +487,7 @@ export const updateDefaultModel = mutation({
     
     try {
       const { conversationId, model } = args
+      await requireOwnedConversation(ctx, conversationId)
       await ctx.db.patch(conversationId, { defaultModel: model })
       
       logConvexOperation({
