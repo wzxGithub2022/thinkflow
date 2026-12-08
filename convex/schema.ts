@@ -4,9 +4,10 @@ import { v } from 'convex/values'
 export default defineSchema({
   conversations: defineTable({
     userId: v.string(), // Clerk user ID
-    title: v.string(), // Auto-generated from first prompt
+    title: v.string(),
     rootNodeId: v.optional(v.id('nodes')), // Entry point (optional initially)
     lastAccessedAt: v.number(),
+    lastVisitedNodeId: v.optional(v.id('nodes')),
     defaultModel: v.optional(v.string()), // User's selected model for this conversation
     isPinned: v.optional(v.boolean()), // Pinned to top of dashboard
     tags: v.optional(v.array(v.string())), // User-assigned tags for organization
@@ -20,7 +21,8 @@ export default defineSchema({
 
   nodes: defineTable({
     conversationId: v.id('conversations'),
-    parentId: v.optional(v.id('nodes')), // null for root
+    parentId: v.optional(v.id('nodes')), // Absent for root
+    question: v.optional(v.string()),
     userPrompt: v.string(),
     assistantResponse: v.string(),
     model: v.string(), // "gpt-5-pro" for now

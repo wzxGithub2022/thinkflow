@@ -35,7 +35,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 				content: "width=device-width, initial-scale=1",
 			},
 			{
-				title: "Synapse - Fork Your Conversations",
+				title: "Thinkflow",
 			},
 		],
 		links: [
@@ -77,12 +77,12 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 			</head>
 			<body>
 				<ThemeProvider>
-					<ConvexProvider>
-						<ClerkProvider>
+					<ClerkProvider>
+						<ConvexProvider>
 							{children}
 							<Toaster />
-						</ClerkProvider>
-					</ConvexProvider>
+						</ConvexProvider>
+					</ClerkProvider>
 				</ThemeProvider>
 				<Scripts />
 			</body>

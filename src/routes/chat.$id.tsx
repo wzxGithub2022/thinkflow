@@ -1,8 +1,10 @@
 import { useUser } from "@clerk/clerk-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useConvexAuth } from "convex/react";
+import { useEffect, useState } from "react";
 import { ChatInterface } from "@/components/chat/ChatInterface";
 import { AppSidebar } from "@/components/navigation/AppSidebar";
+import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import {
 	useConversation,
@@ -14,7 +16,8 @@ export const Route = createFileRoute("/chat/$id")({
 	component: ChatPage,
 	validateSearch: (search: Record<string, unknown>) => {
 		return {
-			fromNode: search.fromNode as string | undefined,
+			fromNode:
+				typeof search.fromNode === "string" ? search.fromNode : undefined,
 		};
 	},
 });
@@ -22,45 +25,77 @@ export const Route = createFileRoute("/chat/$id")({
 function ChatPage() {
 	const { id } = Route.useParams();
 	const { fromNode } = Route.useSearch();
-	const { isSignedIn } = useUser();
+	const { isLoaded, isSignedIn } = useUser();
+	const { isAuthenticated, isLoading: isConvexLoading } = useConvexAuth();
 	const navigate = useNavigate();
 	const conversation = useConversation(id as Id<"conversations">);
 	const updateLastAccessed = useUpdateLastAccessed();
+	const currentNode = conversation?.nodes.find((node) => node._id === fromNode);
+	const currentNodeId = currentNode?._id;
+	const hasConversation = Boolean(conversation);
+	const [emptyTopicId, setEmptyTopicId] = useState<string>();
+	const isLegacyEmptyEntry = emptyTopicId === id;
 
 	useEffect(() => {
-		if (!isSignedIn) {
-			navigate({ to: "/" });
+		if (isLoaded && !isSignedIn) {
+			void navigate({ to: "/" });
 		}
-	}, [isSignedIn, navigate]);
+	}, [isLoaded, isSignedIn, navigate]);
 
 	useEffect(() => {
-		if (id) {
-			updateLastAccessed({ conversationId: id as Id<"conversations"> });
+		if (!isAuthenticated || !hasConversation || (fromNode && !currentNodeId))
+			return;
+		void updateLastAccessed({
+			conversationId: id as Id<"conversations">,
+			nodeId: currentNodeId,
+		}).catch(() => {
+			// The selected URL remains usable if saving the visit fails.
+		});
+	}, [
+		currentNodeId,
+		fromNode,
+		hasConversation,
+		id,
+		isAuthenticated,
+		updateLastAccessed,
+	]);
+
+	// Restore the last selected node when returning to a topic from the list.
+	useEffect(() => {
+		if (!conversation) return;
+		if (fromNode) {
+			setEmptyTopicId(undefined);
+			return;
 		}
-	}, [id, updateLastAccessed]);
-
-	// Default to most recently created node if no fromNode is specified
-	// NOTE: Convex live query-dependent side effect.
-	// Navigates when `conversation.nodes` streams in. Keep as useEffect; not a data fetch.
-	useEffect(() => {
-		if (!conversation?.nodes || conversation.nodes.length === 0) return;
-		if (fromNode) return;
-
-		const latest = conversation.nodes.reduce((a, b) =>
-			a._creationTime > b._creationTime ? a : b,
+		if (conversation.nodes.length === 0) {
+			setEmptyTopicId(id);
+			return;
+		}
+		// For an old empty topic, let the stream finish and select its own first node.
+		if (isLegacyEmptyEntry) return;
+		const previous = conversation.nodes.find(
+			(node) => node._id === conversation.lastVisitedNodeId,
 		);
-
-		if (latest?._id) {
-			navigate({
+		const target =
+			previous ??
+			conversation.nodes.reduce((a, b) =>
+				a._creationTime > b._creationTime ? a : b,
+			);
+		if (target) {
+			void navigate({
 				to: "/chat/$id",
 				params: { id },
-				search: { fromNode: latest._id },
+				search: { fromNode: target._id },
 				replace: true,
 			});
 		}
-	}, [conversation?.nodes, fromNode, id, navigate]);
+	}, [conversation, fromNode, id, isLegacyEmptyEntry, navigate]);
 
-	if (!conversation) {
+	if (
+		!isLoaded ||
+		isConvexLoading ||
+		(isAuthenticated && conversation === undefined)
+	) {
 		return (
 			<div className="flex items-center justify-center h-screen">
 				<div className="text-muted-foreground">Loading conversation...</div>
@@ -68,13 +103,36 @@ function ChatPage() {
 		);
 	}
 
-	// Find the node if we're forking
-	let forkingFromPrompt: string | undefined;
-	if (fromNode && conversation.nodes) {
-		const node = conversation.nodes.find((n) => n._id === fromNode);
-		if (node) {
-			forkingFromPrompt = node.userPrompt;
-		}
+	if (!isAuthenticated || !conversation || (fromNode && !currentNode)) {
+		return (
+			<div className="flex h-screen flex-col items-center justify-center gap-4 text-muted-foreground">
+				<p>
+					{conversation && fromNode
+						? "This question is unavailable."
+						: "This topic is unavailable."}
+				</p>
+				<Button
+					variant="outline"
+					onClick={() => {
+						if (conversation && fromNode) {
+							void navigate({
+								to: "/chat/$id",
+								params: { id },
+								search: { fromNode: undefined },
+							});
+						} else {
+							void navigate({ to: "/" });
+						}
+					}}
+				>
+					{conversation && fromNode ? "Open topic" : "Back to dashboard"}
+				</Button>
+			</div>
+		);
+	}
+
+	if (!fromNode && conversation.nodes.length > 0 && !isLegacyEmptyEntry) {
+		return <div className="p-6 text-muted-foreground">Opening question…</div>;
 	}
 
 	return (
@@ -82,9 +140,10 @@ function ChatPage() {
 			<AppSidebar />
 			<SidebarInset>
 				<ChatInterface
+					key={`${id}:${currentNodeId ?? "root"}`}
 					conversationId={id as Id<"conversations">}
-					fromNodeId={fromNode as Id<"nodes"> | undefined}
-					forkingFromPrompt={forkingFromPrompt}
+					fromNodeId={currentNodeId}
+					question={currentNode?.question ?? currentNode?.userPrompt}
 				/>
 			</SidebarInset>
 		</SidebarProvider>

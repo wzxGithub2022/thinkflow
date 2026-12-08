@@ -1,10 +1,11 @@
 import { useUser } from "@clerk/clerk-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { Id } from "convex/_generated/dataModel";
+import { useConvexAuth } from "convex/react";
 import { useCallback, useMemo, useRef, useState } from "react";
+import { CreateTopicDialog } from "@/components/navigation/CreateTopicDialog";
 import {
 	useConversations,
-	useCreateConversation,
 	useDeleteConversation,
 	useTogglePin,
 	useUpdateTags,
@@ -25,11 +26,11 @@ import "./dashboard.css";
 
 export function DashboardPage() {
 	const { user } = useUser();
+	const { isAuthenticated, isLoading } = useConvexAuth();
 	const navigate = useNavigate();
 	const conversations = useConversations(user?.id);
 	const stats = useDashboardStats(user?.id);
 	const recentConversations = useRecentConversations(user?.id, 3);
-	const createConversation = useCreateConversation();
 	const deleteConversation = useDeleteConversation();
 	const togglePin = useTogglePin();
 	const updateTags = useUpdateTags();
@@ -37,32 +38,12 @@ export function DashboardPage() {
 
 	const [activeSection, setActiveSection] =
 		useState<DashboardSection>("overview");
-	const [isCreating, setIsCreating] = useState(false);
+	const [showCreateTopic, setShowCreateTopic] = useState(false);
 	const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
-	const handleNewConversation = useCallback(async () => {
-		if (!user?.id) return;
-		setIsCreating(true);
-		try {
-			const conversationId = await createConversation({
-				userId: user.id,
-				title: "New Conversation",
-			});
-			navigate({
-				to: "/chat/$id",
-				params: { id: conversationId },
-				search: { fromNode: undefined },
-			});
-		} catch (error) {
-			log.error(
-				"Failed to create conversation",
-				error instanceof Error ? error : undefined,
-				{ component: "DashboardPage" },
-			);
-		} finally {
-			setIsCreating(false);
-		}
-	}, [createConversation, navigate, user?.id]);
+	const handleNewConversation = useCallback(() => {
+		if (isAuthenticated) setShowCreateTopic(true);
+	}, [isAuthenticated]);
 
 	const handleDeleteConversation = async (
 		conversationId: string,
@@ -150,6 +131,16 @@ export function DashboardPage() {
 	);
 	useKeyboardShortcuts(shortcutHandlers);
 
+	if (isLoading || !isAuthenticated) {
+		return (
+			<div className="flex min-h-screen items-center justify-center text-muted-foreground">
+				{isLoading
+					? "Connecting to workspace…"
+					: "Could not connect to the workspace. Sign in again to retry."}
+			</div>
+		);
+	}
+
 	return (
 		<div className="dashboard flex min-h-screen bg-[var(--db-bg)]">
 			<DashboardSidebar
@@ -158,7 +149,6 @@ export function DashboardPage() {
 				conversationCount={conversations?.length ?? 0}
 				pinnedCount={pinnedCount}
 				onNewConversation={handleNewConversation}
-				isCreating={isCreating}
 			/>
 
 			<main className="flex-1 overflow-auto">
@@ -212,6 +202,9 @@ export function DashboardPage() {
 				open={shortcutsOpen}
 				onClose={() => setShortcutsOpen(false)}
 			/>
+			{showCreateTopic && (
+				<CreateTopicDialog onClose={() => setShowCreateTopic(false)} />
+			)}
 		</div>
 	);
 }

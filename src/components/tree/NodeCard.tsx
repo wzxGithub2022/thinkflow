@@ -9,7 +9,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { ContextIndicator } from "./ContextIndicator";
 
 export interface NodeData extends Record<string, unknown> {
-	userPrompt: string;
+	question: string;
 	assistantResponse: string;
 	tokensUsed: number;
 	depth: number;
@@ -34,7 +34,7 @@ export const NodeCard = memo((props: NodeProps<ConversationNode>) => {
 							</AvatarFallback>
 						</Avatar>
 						<p className="text-xs flex-1 line-clamp-2 leading-tight">
-							{data?.userPrompt}
+							{data.question}
 						</p>
 					</div>
 					<Badge variant="secondary" className="w-fit text-xs">
@@ -49,7 +49,7 @@ export const NodeCard = memo((props: NodeProps<ConversationNode>) => {
 							</AvatarFallback>
 						</Avatar>
 						<p className="text-xs text-muted-foreground flex-1 line-clamp-3 leading-tight">
-							{data.assistantResponse}
+							{data.assistantResponse || "No answer yet"}
 						</p>
 					</div>
 

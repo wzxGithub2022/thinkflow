@@ -20,6 +20,7 @@ import {
 interface ModelSelectorProps {
 	selectedModel: ModelId;
 	onModelChange: (model: ModelId) => void;
+	disabled?: boolean;
 }
 
 const PROVIDER_ORDER: ModelProvider[] = [
@@ -32,6 +33,7 @@ const PROVIDER_ORDER: ModelProvider[] = [
 export function ModelSelector({
 	selectedModel,
 	onModelChange,
+	disabled,
 }: ModelSelectorProps) {
 	const currentModel = MODELS[selectedModel];
 
@@ -41,6 +43,7 @@ export function ModelSelector({
 				<Button
 					variant="ghost"
 					size="sm"
+					disabled={disabled}
 					className="h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground"
 				>
 					{currentModel.thinking && (

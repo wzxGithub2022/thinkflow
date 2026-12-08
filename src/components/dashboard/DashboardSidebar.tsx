@@ -16,7 +16,6 @@ interface DashboardSidebarProps {
 	conversationCount: number;
 	pinnedCount: number;
 	onNewConversation: () => void;
-	isCreating: boolean;
 }
 
 export function DashboardSidebar({
@@ -25,7 +24,6 @@ export function DashboardSidebar({
 	conversationCount,
 	pinnedCount,
 	onNewConversation,
-	isCreating,
 }: DashboardSidebarProps) {
 	const navItems: NavItem[] = [
 		{
@@ -102,11 +100,10 @@ export function DashboardSidebar({
 				<button
 					type="button"
 					onClick={onNewConversation}
-					disabled={isCreating}
-					className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[var(--db-accent)] text-[var(--db-text-on-dark)] text-sm font-medium hover:bg-[var(--db-accent-hover)] transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+					className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[var(--db-accent)] text-[var(--db-text-on-dark)] text-sm font-medium hover:bg-[var(--db-accent-hover)] transition-all duration-150 shadow-sm"
 				>
 					<Plus className="h-4 w-4" />
-					{isCreating ? "Creating..." : "New Conversation"}
+					New topic
 				</button>
 				<div className="flex items-center justify-between px-1 pt-1">
 					<span className="text-xs text-[var(--db-text-tertiary)]">Theme</span>

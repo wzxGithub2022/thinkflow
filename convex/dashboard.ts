@@ -1,10 +1,11 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
+import { requireOwnedConversation, requireUserId } from "./access";
 import { ConvexTimer, generateOperationId, logConvexOperation } from "./logger";
 
 export const getDashboardStats = query({
 	args: {
-		userId: v.string(),
+		userId: v.optional(v.string()),
 		requestId: v.optional(v.string()),
 	},
 	handler: async (ctx, args) => {
@@ -12,7 +13,7 @@ export const getDashboardStats = query({
 		const timer = new ConvexTimer();
 
 		try {
-			const { userId } = args;
+			const userId = await requireUserId(ctx, args.userId);
 
 			const conversations = await ctx.db
 				.query("conversations")
@@ -79,7 +80,6 @@ export const getDashboardStats = query({
 				operation_name: "dashboard.getDashboardStats",
 				timestamp: Date.now(),
 				duration_ms: timer.elapsed(),
-				user_id: args.userId,
 				status: "error",
 				error_type: error instanceof Error ? error.name : "Unknown",
 				error_message: error instanceof Error ? error.message : String(error),
@@ -93,7 +93,7 @@ export const getDashboardStats = query({
 
 export const getRecentConversationsWithPreview = query({
 	args: {
-		userId: v.string(),
+		userId: v.optional(v.string()),
 		limit: v.number(),
 		requestId: v.optional(v.string()),
 	},
@@ -102,7 +102,8 @@ export const getRecentConversationsWithPreview = query({
 		const timer = new ConvexTimer();
 
 		try {
-			const { userId, limit } = args;
+			const userId = await requireUserId(ctx, args.userId);
+			const { limit } = args;
 
 			const conversations = await ctx.db
 				.query("conversations")
@@ -162,7 +163,6 @@ export const getRecentConversationsWithPreview = query({
 				operation_name: "dashboard.getRecentConversationsWithPreview",
 				timestamp: Date.now(),
 				duration_ms: timer.elapsed(),
-				user_id: args.userId,
 				status: "error",
 				error_type: error instanceof Error ? error.name : "Unknown",
 				error_message: error instanceof Error ? error.message : String(error),
@@ -176,11 +176,12 @@ export const getRecentConversationsWithPreview = query({
 
 export const searchConversations = query({
 	args: {
-		userId: v.string(),
+		userId: v.optional(v.string()),
 		searchQuery: v.string(),
 	},
 	handler: async (ctx, args) => {
-		const { userId, searchQuery } = args;
+		const userId = await requireUserId(ctx, args.userId);
+		const { searchQuery } = args;
 
 		// Search conversation titles
 		const titleMatches = await ctx.db
@@ -255,6 +256,7 @@ export const getConversationTreeStructure = query({
 
 		try {
 			const { conversationId } = args;
+			await requireOwnedConversation(ctx, conversationId);
 
 			const nodes = await ctx.db
 				.query("nodes")

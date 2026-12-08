@@ -1,12 +1,13 @@
-import { ConvexQueryClient } from "@convex-dev/react-query";
-import { ConvexProvider } from "convex/react";
+import { useAuth } from "@clerk/clerk-react";
+import { ConvexReactClient } from "convex/react";
+import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { log } from "@/lib/logger";
 
 const CONVEX_URL = import.meta.env.VITE_CONVEX_URL;
 if (!CONVEX_URL) {
 	log.error("Missing environment variable CONVEX_URL");
 }
-const convexQueryClient = new ConvexQueryClient(CONVEX_URL);
+const convexClient = new ConvexReactClient(CONVEX_URL);
 
 export default function AppConvexProvider({
 	children,
@@ -14,8 +15,8 @@ export default function AppConvexProvider({
 	children: React.ReactNode;
 }) {
 	return (
-		<ConvexProvider client={convexQueryClient.convexClient}>
+		<ConvexProviderWithClerk client={convexClient} useAuth={useAuth}>
 			{children}
-		</ConvexProvider>
+		</ConvexProviderWithClerk>
 	);
 }

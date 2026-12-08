@@ -5,6 +5,7 @@ import { useMemo } from "react";
 interface LayoutNode {
 	_id: string;
 	parentId?: string;
+	question?: string;
 	userPrompt: string;
 	assistantResponse: string;
 	tokensUsed: number;
@@ -56,7 +57,7 @@ export function useTreeLayout(nodes: LayoutNode[]) {
 					y: dagreNode.y - nodeHeight / 2,
 				},
 				data: {
-					userPrompt: node.userPrompt,
+					question: node.question ?? node.userPrompt,
 					assistantResponse: node.assistantResponse,
 					tokensUsed: node.tokensUsed,
 					depth: node.depth,

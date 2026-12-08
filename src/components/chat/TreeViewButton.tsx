@@ -10,9 +10,13 @@ import {
 
 interface TreeViewButtonProps {
 	conversationId: string;
+	nodeId?: string;
 }
 
-export function TreeViewButton({ conversationId }: TreeViewButtonProps) {
+export function TreeViewButton({
+	conversationId,
+	nodeId,
+}: TreeViewButtonProps) {
 	const navigate = useNavigate();
 
 	return (
@@ -22,9 +26,14 @@ export function TreeViewButton({ conversationId }: TreeViewButtonProps) {
 					<Button
 						variant="outline"
 						size="icon"
+						aria-label="View question tree"
 						className="fixed bottom-6 left-6 rounded-full shadow-lg z-50"
 						onClick={() =>
-							navigate({ to: "/tree/$id", params: { id: conversationId } })
+							navigate({
+								to: "/tree/$id",
+								params: { id: conversationId },
+								search: { fromNode: nodeId },
+							})
 						}
 					>
 						<Network className="h-5 w-5" />
